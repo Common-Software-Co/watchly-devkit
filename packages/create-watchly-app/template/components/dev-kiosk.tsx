@@ -1,8 +1,11 @@
 'use client';
 
+import Image from 'next/image';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import watchlyLogoDark from '@/app/images/watchly/watchly-logo-dark.png';
+import watchlyLogoLight from '@/app/images/watchly/watchly-logo-light.png';
 import { DevKioskSchemaReference } from '@/components/dev-kiosk-schema-reference';
 import type { DevKioskAppRoute } from '@/lib/dev-kiosk-routes.generated';
 import { defaultWatchlyContext, watchlyFrameSchema, type WatchlyContext } from '@/lib/watchly-schema';
@@ -10,6 +13,47 @@ import { defaultWatchlyContext, watchlyFrameSchema, type WatchlyContext } from '
 type FrameImageRoute = WatchlyContext['frame']['imageRoute'];
 
 const DEV_KIOSK_IMAGE_ROUTES = watchlyFrameSchema.shape.imageRoute.options;
+
+/**
+ * Panel layouts for the device preview. Each layout splits the portrait device vertically into
+ * one or more stacked panels (top → bottom). The app iframe is "pinned" into one panel; the others
+ * render inert placeholders so you can preview how the app looks when it only owns part of the screen.
+ *
+ * `panels` are percentage heights and must sum to ~100.
+ */
+export type DevKioskPanelLayout = {
+    id: string;
+    label: string;
+    panels: readonly number[];
+};
+
+export const DEV_KIOSK_PANEL_LAYOUTS = [
+    { id: 'full', label: 'Full screen', panels: [100] },
+    { id: 'split-20-60-20', label: '20 / 60 / 20', panels: [20, 60, 20] },
+    { id: 'split-20-80', label: '20 / 80', panels: [20, 80] },
+    { id: 'thirds', label: '33 / 33 / 33', panels: [33.34, 33.33, 33.33] },
+] as const satisfies readonly DevKioskPanelLayout[];
+
+const DEV_KIOSK_DEFAULT_LAYOUT_ID = DEV_KIOSK_PANEL_LAYOUTS[0].id;
+
+function getPanelLayout(id: string): DevKioskPanelLayout {
+    return DEV_KIOSK_PANEL_LAYOUTS.find((l) => l.id === id) ?? DEV_KIOSK_PANEL_LAYOUTS[0];
+}
+
+/**
+ * The device renders portrait 9:16. The iframe is mounted at a "virtual" pixel resolution (the
+ * width below; height follows the aspect ratio) and then CSS-scaled to fit the on-screen box — the
+ * embedded app sees the full virtual viewport, exactly like Chrome DevTools device emulation.
+ */
+const DEV_KIOSK_DEVICE_ASPECT = 16 / 9; // height / width (portrait)
+const DEV_KIOSK_RENDER_WIDTH_PRESETS = [360, 540, 720, 1080] as const;
+const DEV_KIOSK_DEFAULT_RENDER_WIDTH = 1080;
+const DEV_KIOSK_MIN_RENDER_WIDTH = 120;
+const DEV_KIOSK_MAX_RENDER_WIDTH = 4096;
+
+function deviceRenderHeight(width: number): number {
+    return Math.round(width * DEV_KIOSK_DEVICE_ASPECT);
+}
 
 /** Query marker: Dev Kiosk adds this to iframe URLs so nested /dev-kiosk can detect the embed preview. */
 export const DEV_KIOSK_IFRAME_QUERY_KEY = 'i';
@@ -91,6 +135,20 @@ export function DevKiosk({ routes }: DevKioskProps) {
     const [iframePath, setIframePath] = useState(() => pickDefaultIframePath(routes));
     const [manualPath, setManualPath] = useState(() => pickDefaultIframePath(routes));
 
+    const [layoutId, setLayoutId] = useState<string>(DEV_KIOSK_DEFAULT_LAYOUT_ID);
+    const [pinnedPanel, setPinnedPanel] = useState(0);
+    const activeLayout = getPanelLayout(layoutId);
+
+    // Virtual render resolution for the embedded app (decoupled from the on-screen preview size).
+    const [renderWidth, setRenderWidth] = useState<number>(DEV_KIOSK_DEFAULT_RENDER_WIDTH);
+    const [renderWidthText, setRenderWidthText] = useState<string>(String(DEV_KIOSK_DEFAULT_RENDER_WIDTH));
+    const renderHeight = deviceRenderHeight(renderWidth);
+
+    // Measured on-screen width of the device's content box; used to scale the virtual iframe to fit.
+    const frameContentRef = useRef<HTMLDivElement>(null);
+    const [frameContentWidth, setFrameContentWidth] = useState(0);
+    const displayScale = frameContentWidth > 0 ? frameContentWidth / renderWidth : 0;
+
     const [nextFrameSequence, setNextFrameSequence] = useState(1);
 
     const [isSport, setIsSport] = useState(false);
@@ -138,6 +196,43 @@ export function DevKiosk({ routes }: DevKioskProps) {
         setIframePath(stripDevKioskIframeEmbedParam(normalized));
     }, [manualPath]);
 
+    // Moving the iframe between panels remounts it (the browser reloads the document), so reset the
+    // ready flag until the new mount fires onLoad again.
+    const selectLayout = useCallback((nextId: string) => {
+        const next = getPanelLayout(nextId);
+        setLayoutId(next.id);
+        setPinnedPanel((p) => Math.min(p, next.panels.length - 1));
+        setIframeReady(false);
+    }, []);
+
+    const pinPanel = useCallback(
+        (index: number) => {
+            if (index === pinnedPanel) return;
+            setIframeReady(false);
+            setPinnedPanel(index);
+        },
+        [pinnedPanel],
+    );
+
+    const applyRenderWidth = useCallback((raw: number) => {
+        if (!Number.isFinite(raw)) return;
+        const clamped = Math.round(Math.min(DEV_KIOSK_MAX_RENDER_WIDTH, Math.max(DEV_KIOSK_MIN_RENDER_WIDTH, raw)));
+        setRenderWidth(clamped);
+        setRenderWidthText(String(clamped));
+    }, []);
+
+    // Track the device's on-screen content width so the virtual iframe can be scaled to fit it.
+    useEffect(() => {
+        const el = frameContentRef.current;
+        if (!el || typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver((entries) => {
+            const width = entries[entries.length - 1]?.contentRect.width;
+            if (typeof width === 'number') setFrameContentWidth(width);
+        });
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, []);
+
     // Prevent loading the dev-kiosk inside itself.
     if (isInsideDevKioskIframe) {
         return <DevKioskNestedSimulatorMessage />;
@@ -146,7 +241,24 @@ export function DevKiosk({ routes }: DevKioskProps) {
     return (
         <div className="flex h-[100dvh] min-h-0 flex-col bg-zinc-100 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
             <header className="flex shrink-0 items-center justify-between border-b border-zinc-200 px-4 py-2 dark:border-zinc-800">
-                <h1 className="text-sm font-semibold tracking-tight">DevKiosk</h1>
+                <div className="flex items-center gap-2.5">
+                    <Image
+                        src={watchlyLogoLight}
+                        alt="Watchly"
+                        priority
+                        className="block h-5 w-auto dark:hidden"
+                    />
+                    <Image
+                        src={watchlyLogoDark}
+                        alt="Watchly"
+                        priority
+                        className="hidden h-5 w-auto dark:block"
+                    />
+                    <span aria-hidden className="text-base font-light text-zinc-300 dark:text-zinc-700">
+                        |
+                    </span>
+                    <h1 className="text-sm font-semibold tracking-tight">DevKiosk</h1>
+                </div>
                 <p className="max-w-xl text-xs text-zinc-500 dark:text-zinc-400">
                     Parent simulator (dev only). Iframe loads Watchly Devkit routes; postMessage uses{' '}
                     <code className="font-mono" suppressHydrationWarning title="Origin is only known in the browser">
@@ -219,6 +331,79 @@ export function DevKiosk({ routes }: DevKioskProps) {
                             Apply
                         </button>
                     </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-zinc-200 bg-white px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900">
+                        <label className="flex items-center gap-2 text-xs">
+                            <span className="shrink-0 text-zinc-500">Layout</span>
+                            <select
+                                value={layoutId}
+                                onChange={(e) => selectLayout(e.target.value)}
+                                className="rounded border border-zinc-300 bg-white px-2 py-1 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                            >
+                                {DEV_KIOSK_PANEL_LAYOUTS.map((layout) => (
+                                    <option key={layout.id} value={layout.id}>
+                                        {layout.label}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                        {activeLayout.panels.length > 1 && (
+                            <div className="flex items-center gap-2 text-xs">
+                                <span className="shrink-0 text-zinc-500">Pin app to</span>
+                                <div className="flex flex-wrap gap-1">
+                                    {activeLayout.panels.map((fraction, i) => (
+                                        <button
+                                            key={i}
+                                            type="button"
+                                            onClick={() => pinPanel(i)}
+                                            className={`rounded-md border px-2 py-1 font-mono text-[11px] ${
+                                                pinnedPanel === i
+                                                    ? 'border-emerald-600 bg-emerald-600 text-white'
+                                                    : 'border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                                            }`}
+                                            title={`Panel ${i + 1} · ${fraction}% tall`}
+                                        >
+                                            {i + 1} · {fraction}%
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+                        <div className="flex items-center gap-2 text-xs">
+                            <span className="shrink-0 text-zinc-500">Render width</span>
+                            <input
+                                type="number"
+                                value={renderWidthText}
+                                min={DEV_KIOSK_MIN_RENDER_WIDTH}
+                                max={DEV_KIOSK_MAX_RENDER_WIDTH}
+                                onChange={(e) => setRenderWidthText(e.target.value)}
+                                onBlur={() => applyRenderWidth(Number(renderWidthText))}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter') applyRenderWidth(Number(renderWidthText));
+                                }}
+                                className="w-20 rounded border border-zinc-300 bg-white px-2 py-1 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                            />
+                            <span className="shrink-0 font-mono text-[11px] text-zinc-400">
+                                × {renderHeight}px
+                                {displayScale > 0 ? ` · ${Math.round(displayScale * 100)}%` : ''}
+                            </span>
+                            <div className="flex flex-wrap gap-1">
+                                {DEV_KIOSK_RENDER_WIDTH_PRESETS.map((preset) => (
+                                    <button
+                                        key={preset}
+                                        type="button"
+                                        onClick={() => applyRenderWidth(preset)}
+                                        className={`rounded-md border px-2 py-1 font-mono text-[11px] ${
+                                            renderWidth === preset
+                                                ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900'
+                                                : 'border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                                        }`}
+                                    >
+                                        {preset}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    </div>
                     <div className="flex min-h-0 flex-1 flex-col overflow-auto bg-gray-300">
                         <div className="flex min-h-full flex-1 items-center justify-center p-4">
                             <div
@@ -228,13 +413,52 @@ export function DevKiosk({ routes }: DevKioskProps) {
                                     width: 'min(100%, calc((100dvh - 7.5rem) * 9 / 16), calc(100vw * 0.92))',
                                 }}
                             >
-                                <iframe
-                                    ref={iframeRef}
-                                    title="Watchly Devkit embed"
-                                    className="absolute inset-0 block size-full border-0 bg-zinc-950 dark:bg-black"
-                                    src={iframeSrc}
-                                    onLoad={() => setIframeReady(true)}
-                                />
+                                <div ref={frameContentRef} className="absolute inset-0 flex flex-col">
+                                    {activeLayout.panels.map((fraction, i) => {
+                                        const isPinned = i === pinnedPanel;
+                                        // Virtual pixel height of this panel at the chosen render width.
+                                        const panelRenderHeight = (renderHeight * fraction) / 100;
+                                        return (
+                                            <div
+                                                key={`${layoutId}:${i}`}
+                                                className={`relative min-h-0 w-full overflow-hidden ${
+                                                    i > 0 ? 'border-t border-dashed border-white/15' : ''
+                                                }`}
+                                                style={{ height: `${fraction}%` }}
+                                            >
+                                                {isPinned ? (
+                                                    <iframe
+                                                        ref={iframeRef}
+                                                        title="Watchly Devkit embed"
+                                                        className="absolute left-0 top-0 border-0 bg-zinc-950 dark:bg-black"
+                                                        src={iframeSrc}
+                                                        onLoad={() => setIframeReady(true)}
+                                                        style={{
+                                                            width: `${renderWidth}px`,
+                                                            height: `${panelRenderHeight}px`,
+                                                            transform: `scale(${displayScale})`,
+                                                            transformOrigin: 'top left',
+                                                            visibility: displayScale > 0 ? 'visible' : 'hidden',
+                                                        }}
+                                                    />
+                                                ) : (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => pinPanel(i)}
+                                                        className="group flex size-full flex-col items-center justify-center gap-1 bg-zinc-900/95 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-300"
+                                                    >
+                                                        <span className="font-mono text-[11px] uppercase tracking-wide">
+                                                            Panel {i + 1} · {fraction}%
+                                                        </span>
+                                                        <span className="text-[10px] opacity-0 transition-opacity group-hover:opacity-100">
+                                                            Click to pin app here
+                                                        </span>
+                                                    </button>
+                                                )}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
                             </div>
                         </div>
                     </div>
