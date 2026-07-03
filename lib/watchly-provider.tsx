@@ -58,6 +58,17 @@ export function WatchlyProvider({ children }: { children: ReactNode }) {
         return () => window.removeEventListener('message', onMessage);
     }, [onMessage]);
 
+    // Announce readiness to the parent so it can re-send the latest WatchlyContext.
+    // postMessage does not queue; if the parent posts before this listener is attached, that
+    // message is lost. The App Shell (and machine cloud-ui-v1) listen for `watchly:ready` and
+    // re-send context on receipt (with onLoad as a fallback).
+    useEffect(() => {
+        if (typeof window === 'undefined' || window.parent === window) {
+            return;
+        }
+        window.parent.postMessage({ type: 'watchly:ready' as const }, '*');
+    }, []);
+
     return <WatchlyContextReact.Provider value={context}>{children}</WatchlyContextReact.Provider>;
 }
 
