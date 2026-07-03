@@ -76,12 +76,32 @@ On your side, the devkit listens on **`window`**, filters noise, validates the e
 
 Browsers tell you **`event.origin`** for every **`postMessage`**; your iframe child should **only** trust parents you expect. **`NEXT_PUBLIC_ALLOWED_PARENT_ORIGINS`** is that allowlist as comma-separated **serialized origins** (scheme + host + port):
 
-- Examples: `http://ui`, `http://localhost:3000`.
-- **When unset or empty**, we default to **`http://ui`**—the usual production kiosk parent hostname.
+- Examples: `http://ui` (legacy on-device parent), `https://watchly.ai` (cloud App Shell), `http://localhost` (Sail / local Shell), `http://localhost:3000` (dev-kiosk).
+- **When unset or empty**, we default to **`http://ui`**—the legacy on-device kiosk parent hostname.
+- Partner production builds that run inside the cloud App Shell **must** include **`https://watchly.ai`**. Partner pages that refuse framing (`X-Frame-Options: DENY` / restrictive `frame-ancestors`) are not compatible with the App Shell.
 - Origins **never** include a path segment; compare **`http://ui`**, not **`http://ui/`**.
 - Non-default ports belong in the origin too, e.g. **`http://ui:8080`**.
 
 When **you** call **`postMessage`** from the parent, match **`targetOrigin`** to your iframe’s actual origin (scheme + host + port). Avoid **`'*'`** outside quick hacks—the parent’s origin still has to appear on the child’s allowlist or we drop the message.
+
+## Custom Props (`useWatchlyProps`)
+
+The App Shell passes per-Component configuration as **URL query parameters** on the iframe `src` (e.g. `?show_spreads=true&theme=dark`). Keys are preserved exactly; values are public — **never put secrets in Custom Props**.
+
+```ts
+import { useWatchlyProps } from '@/lib/use-watchly-props';
+
+export default function MyPanel() {
+    const props = useWatchlyProps(); // Record<string, string>
+    return <p>{props.show_spreads}</p>;
+}
+```
+
+Wrap pages that call **`useWatchlyProps()`** (or **`useSearchParams()`**) in a **`<Suspense>`** boundary so `next build` succeeds. See **`/dev-props`** for a reference page that renders both context and props. In Dev Kiosk, use the **Custom Props** section in the right panel to inject query params into the preview iframe.
+
+## Ready handshake (`watchly:ready`)
+
+When embedded, **`WatchlyProvider`** posts **`{ type: "watchly:ready" }`** to the parent on mount. The App Shell (and Dev Kiosk) listen for this and re-send the latest **`watchly:context`** — postMessage does not queue, so an early parent send would otherwise be lost. Parents should also fall back to the iframe **`onLoad`** event.
 
 ## Building new content
 

@@ -4,6 +4,7 @@ export const DEV_KIOSK_APP_ROUTES = [
   "/",
   "/dev-datafetching",
   "/dev-message-debugger",
+  "/dev-props",
   "/dev-three-panel-layout",
 ] as const;
 

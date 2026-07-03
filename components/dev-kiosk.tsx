@@ -59,13 +59,23 @@ function deviceRenderHeight(width: number): number {
 export const DEV_KIOSK_IFRAME_QUERY_KEY = 'i';
 export const DEV_KIOSK_IFRAME_QUERY_VALUE = 'frame';
 
-/** Appends `?i=frame` (merging with existing search) for URLs loaded inside the Dev Kiosk preview iframe. */
-export function appendDevKioskIframeEmbedParam(pathOrHref: string): string {
+/**
+ * Appends `?i=frame` (merging with existing search) for URLs loaded inside the Dev Kiosk preview iframe.
+ * Optional `customProps` are appended as query params (same encoding the App Shell uses for Custom Props).
+ */
+export function appendDevKioskIframeEmbedParam(
+    pathOrHref: string,
+    customProps: Record<string, string> = {},
+): string {
     const raw = pathOrHref.trim() || '/';
     const prefixed = raw.startsWith('/') ? raw : `/${raw}`;
     const base = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
     const u = new URL(prefixed, base);
     u.searchParams.set(DEV_KIOSK_IFRAME_QUERY_KEY, DEV_KIOSK_IFRAME_QUERY_VALUE);
+    for (const [key, value] of Object.entries(customProps)) {
+        if (key === '' || key === DEV_KIOSK_IFRAME_QUERY_KEY) continue;
+        u.searchParams.set(key, value);
+    }
     return `${u.pathname}${u.search}${u.hash}`;
 }
 
@@ -158,7 +168,17 @@ export function DevKiosk({ routes }: DevKioskProps) {
     const [currentSport, setCurrentSport] = useState('');
     const [participantsText, setParticipantsText] = useState('');
 
-    const iframeSrc = appendDevKioskIframeEmbedParam(iframePath);
+    /** Custom Props injected into the iframe URL (mirrors App Shell PropEntry[] → query string). */
+    const [customProps, setCustomProps] = useState<Array<{ key: string; value: string }>>([]);
+    const [draftPropKey, setDraftPropKey] = useState('');
+    const [draftPropValue, setDraftPropValue] = useState('');
+
+    const customPropsRecord = customProps.reduce<Record<string, string>>((acc, { key, value }) => {
+        if (key !== '') acc[key] = value;
+        return acc;
+    }, {});
+
+    const iframeSrc = appendDevKioskIframeEmbedParam(iframePath, customPropsRecord);
 
     const sendToIframe = useCallback(() => {
         const win = iframeRef.current?.contentWindow;
@@ -232,6 +252,20 @@ export function DevKiosk({ routes }: DevKioskProps) {
         observer.observe(el);
         return () => observer.disconnect();
     }, []);
+
+    // Re-send context when the child announces readiness (postMessage does not queue).
+    useEffect(() => {
+        const onChildReady = (event: MessageEvent) => {
+            if (
+                event.source === iframeRef.current?.contentWindow &&
+                (event.data as { type?: unknown } | null)?.type === 'watchly:ready'
+            ) {
+                sendToIframe();
+            }
+        };
+        window.addEventListener('message', onChildReady);
+        return () => window.removeEventListener('message', onChildReady);
+    }, [sendToIframe]);
 
     // Prevent loading the dev-kiosk inside itself.
     if (isInsideDevKioskIframe) {
@@ -559,6 +593,79 @@ export function DevKiosk({ routes }: DevKioskProps) {
                                 >
                                     Send to iframe
                                 </button>
+
+                                <div className="mt-6 border-t border-zinc-200 pt-4 dark:border-zinc-800">
+                                    <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                                        Custom Props
+                                    </p>
+                                    <p className="mb-3 text-[11px] leading-snug text-zinc-500 dark:text-zinc-400">
+                                        Appended to the iframe URL as query params (same as App Shell). Read them with{' '}
+                                        <code className="font-mono text-[10px]">useWatchlyProps()</code>.
+                                    </p>
+                                    {customProps.length > 0 && (
+                                        <ul className="mb-3 space-y-1">
+                                            {customProps.map((prop, index) => (
+                                                <li
+                                                    key={`${prop.key}:${index}`}
+                                                    className="flex items-center gap-2 rounded border border-zinc-200 bg-zinc-50 px-2 py-1 font-mono text-[11px] dark:border-zinc-700 dark:bg-zinc-950"
+                                                >
+                                                    <span className="min-w-0 flex-1 truncate">
+                                                        {prop.key}={prop.value}
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setIframeReady(false);
+                                                            setCustomProps((rows) =>
+                                                                rows.filter((_, i) => i !== index),
+                                                            );
+                                                        }}
+                                                        className="shrink-0 text-zinc-500 hover:text-red-600"
+                                                    >
+                                                        Remove
+                                                    </button>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    )}
+                                    <div className="flex flex-col gap-2">
+                                        <input
+                                            value={draftPropKey}
+                                            onChange={(e) => setDraftPropKey(e.target.value)}
+                                            placeholder="key"
+                                            className="rounded border border-zinc-300 bg-white px-2 py-1 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                                        />
+                                        <input
+                                            value={draftPropValue}
+                                            onChange={(e) => setDraftPropValue(e.target.value)}
+                                            placeholder="value"
+                                            className="rounded border border-zinc-300 bg-white px-2 py-1 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                                        />
+                                        <button
+                                            type="button"
+                                            disabled={draftPropKey.trim() === ''}
+                                            onClick={() => {
+                                                const key = draftPropKey.trim();
+                                                if (key === '' || key === DEV_KIOSK_IFRAME_QUERY_KEY) return;
+                                                setIframeReady(false);
+                                                setCustomProps((rows) => {
+                                                    const existing = rows.findIndex((r) => r.key === key);
+                                                    if (existing >= 0) {
+                                                        const next = [...rows];
+                                                        next[existing] = { key, value: draftPropValue };
+                                                        return next;
+                                                    }
+                                                    return [...rows, { key, value: draftPropValue }];
+                                                });
+                                                setDraftPropKey('');
+                                                setDraftPropValue('');
+                                            }}
+                                            className="rounded bg-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-900 hover:bg-zinc-300 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
+                                        >
+                                            Add prop
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
                             <div
                                 role="presentation"

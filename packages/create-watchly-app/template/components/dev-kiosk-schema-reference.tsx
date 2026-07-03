@@ -83,6 +83,9 @@ export function DevKioskSchemaReference() {
                     Validated by{' '}
                     <code className="font-mono text-zinc-700 dark:text-zinc-300">watchlyContextMessageSchema</code> in{' '}
                     <code className="font-mono text-zinc-700 dark:text-zinc-300">lib/watchly-post-message.ts</code>.
+                    Child → parent: <code className="font-mono text-zinc-700 dark:text-zinc-300">{'{ type: "watchly:ready" }'}</code>{' '}
+                    on mount when embedded. Custom Props arrive as iframe URL query params via{' '}
+                    <code className="font-mono text-zinc-700 dark:text-zinc-300">useWatchlyProps()</code>.
                 </p>
             </section>
 
